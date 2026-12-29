@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from "preact/hooks";
 import {
   owUploadFile,
-  owAgents, owCommands, owQuestions, owReplyQuestion, owRejectQuestion,
+  owAgents, owCommands, owQuestions, owSessionForms, owReplyQuestion, owRejectQuestion,
   owRevert, owUnrevert, owFork, owDeleteMessage, owRunCommand, owTodo,
   owRenameSession, owPrompt, owSummarize,
   owSession, owMessages, owStatus, owPermissions, owPermissionReply, owInterrupt,
@@ -16,8 +16,9 @@ import { createChatEventRouter } from "../lib/chat-event-router.js";
 import { composeOutgoing, optimisticMessage } from "../lib/chat-outbox.js";
 import { createChatStream, mergeRefetchKeepInflight } from "../lib/chat-stream.js";
 import {
-  applyRevertCursor, hiddenCountByRevert, resolveForkBoundaryId, messageIdOf,
-  messageTextOf, todoProgress, questionsForSession,
+  applyRevertCursor, hiddenCountByRevert, resolveForkBoundaryId, resolveBranchBoundaryId, messageIdOf,
+  messageTextOf, todoProgress, questionsForSession, matchQuestionForms,
+  inlineQuestionFormIds, mergeQuestionLists,
   filterCommands, shouldClearRevertCursor,
 } from "../lib/session-ops.js";
 // Tiền phiên: đọc từ TỪNG tin assistant (lib/session-cost) chứ không đọc
@@ -46,6 +47,7 @@ import {
   EffortPicker, ModelPicker, loadEffort, pushRecentModel,
 } from "../components/model-picker.jsx";
 import { MessageBubble } from "../components/chat-message-parts.jsx";
+import { Lightbox } from "../components/lightbox.jsx";
 import {
   RenameSheet, MessageActionSheet, AgentPicker, QuestionCard,
 } from "../components/chat-sheets.jsx";
@@ -112,7 +114,11 @@ export function ChatPage({ route }) {
   const [questions, setQuestions] = useState([]); // câu hỏi agent đang chờ (chung)
   const [todos, setTodos] = useState([]);
   const [editing, setEditing] = useState(null); // {messageId, text} — sửa tin đã gửi
-  const [menu, setMenu] = useState(null); // message đang mở menu thao tác
+  // Tap-to-zoom: {kind:"image"|"video", src, alt} of the media to blow up full
+// screen, or null. Held here (not per bubble) so the viewer renders at the page
+// root, above every overlay.
+const [zoom, setZoom] = useState(null);
+const [menu, setMenu] = useState(null); // message đang mở menu thao tác
   const [busyAction, setBusyAction] = useState(""); // nhãn hành động đang chạy
   const [notice, setNotice] = useState(""); // dòng báo xanh (đổi tên xong, đã chép link…)
   const [renaming, setRenaming] = useState(false); // mở sheet đổi tên
@@ -211,6 +217,22 @@ export function ChatPage({ route }) {
   // lời song song được.
   const [permissionBusy, setPermissionBusy] = useState("");
   const permissionGuard = useRef(createTapGuard()).current;
+  // Thẻ câu hỏi: mạng rớt một nhịp là chuyện thường qua tunnel. Ghi đè thẻ
+  // đang hiện bằng rỗng (fetch lỗi HOẶC một lần poll rỗng) là đúng lỗi "hiện
+  // một thoáng rồi biến mất" trong khi agent vẫn chờ. Ba lớp giữ:
+  //   1. fetch lỗi -> giữ nguyên + hẹn thử lại (retry lùi dần);
+  //   2. poll rỗng lần đầu sau khi đã có thẻ -> giữ, chỉ xoá khi rỗng 2 lần
+  //      liên tiếp (trả lời từ desktop cũng chỉ chậm một nhịp);
+  //   3. đổi phiên/unmount -> dọn timer, reset đếm.
+  const questionsRef = useRef([]);
+  const qEmptyStreakRef = useRef(0);
+  const qFailRef = useRef(0);
+  const qBusyRef = useRef(false);
+  const qRetryRef = useRef(null);
+  const clearQuestionRetry = () => {
+    if (qRetryRef.current) clearTimeout(qRetryRef.current);
+    qRetryRef.current = null;
+  };
 
   const loadSession = useCallback(async () => {
     // Chốt phiên như loadMessages: response về trễ không được ghi đè phiên mới.
@@ -282,14 +304,14 @@ export function ChatPage({ route }) {
     // Chốt phiên như mọi loader khác: nếu không, thẻ "Agent xin phép" của phiên
     // ĐÃ RỜI có thể hiện dưới tiêu đề phiên mới, và bấm Cho phép/Từ chối lúc đó
     // là trả lời nhầm cho phiên cũ. `owPermissions` hỏi thẳng route của phiên.
+    // Fetch lỗi (tunnel rớt) thì GIỮ thẻ đang hiện, không xoá.
     const mine = sessionId;
     try {
       const list = await owPermissions(wsId, sessionId);
       if (sessionIdRef.current !== mine) return;
       setPermissions(list);
     } catch {
-      if (sessionIdRef.current !== mine) return;
-      setPermissions([]);
+      /* giữ nguyên để thẻ không chớp tắt */
     }
   }, [wsId, sessionId]);
 
@@ -297,12 +319,47 @@ export function ChatPage({ route }) {
   // Khác permission: đây là câu hỏi NGƯỜI dùng phải trả lời bằng lời; trước đây
   // web bỏ qua nên agent treo chờ mãi ở bước này.
   const loadQuestions = useCallback(async () => {
+    // Hỏi cả hai endpoint rồi gộp: /form chung có thể trả rỗng (dùng
+    // location mặc định của server) trong khi form riêng của phiên vẫn
+    // đang chờ. Dedupe theo id, form riêng của phiên thắng khi trùng.
+    // Mạng rớt (tunnel, mobile ngủ): fetch lỗi trả null và GIỮ thẻ đang
+    // hiện — ghi đè bằng rỗng là mất thẻ dù câu hỏi vẫn chờ (đúng lỗi
+    // "thẻ hiện một thoáng rồi biến mất").
+    if (qBusyRef.current) return; // lượt trước còn treo (trần 30s): khỏi chồng
+    qBusyRef.current = true;
     try {
-      setQuestions(await owQuestions(wsId));
-    } catch {
-      /* câu hỏi là bonus - im lặng thay vì báo lỗi */
+      const [all, mine] = await Promise.all([
+        owQuestions(wsId).catch(() => null),
+        owSessionForms(wsId, sessionId).catch(() => null),
+      ]);
+      if (sessionIdRef.current !== sessionId) return;
+      if (all === null && mine === null) {
+      // Cả hai rớt: giữ thẻ + thử lại sau (lùi dần 5s..30s). Không có
+      // nhịp này thì agent đang chờ (không bắn event mới) là thẻ mất hẳn.
+      const n = Math.min((qFailRef.current += 1), 6);
+      clearQuestionRetry();
+      const retryMs = Math.min(5000 * n, 30000);
+      qRetryRef.current = setTimeout(() => {
+        if (sessionIdRef.current === sessionId) loadQuestions();
+      }, retryMs);
+      return;
     }
-  }, [wsId]);
+    qFailRef.current = 0;
+    const merged = mergeQuestionLists(mine, all);
+    if (merged === null) return; // không xảy ra (đã chặn ở trên), giữ cho chắc
+    if (merged.length === 0 && (questionsRef.current ?? []).length > 0 && qEmptyStreakRef.current < 1) {
+      // Rỗng lần đầu sau khi đã có thẻ: coi như nhiễu, giữ thẻ và chờ lần
+      // poll sau xác nhận (trả lời từ desktop thật thì lần sau vẫn rỗng).
+      qEmptyStreakRef.current += 1;
+      return;
+    }
+    qEmptyStreakRef.current = 0;
+    questionsRef.current = merged;
+    setQuestions(merged);
+    } finally {
+      qBusyRef.current = false;
+    }
+  }, [wsId, sessionId]);
 
   const loadTodo = useCallback(async () => {
     const mine = sessionId;
@@ -408,6 +465,12 @@ export function ChatPage({ route }) {
     permissionGuard.clear();
     setPermissionBusy("");
     setPermissions([]);
+    setQuestions([]);
+    // Đổi phiên: đếm retry và vết rỗng reset để phiên mới đếm lại từ đầu.
+    questionsRef.current = [];
+    qEmptyStreakRef.current = 0;
+    qFailRef.current = 0;
+    clearQuestionRetry();
 
     loadSession();
     loadMessages();
@@ -580,13 +643,19 @@ export function ChatPage({ route }) {
     }, {
       onOpen: () => {
         lastEventAt.current = Date.now();
+        loadPermissions();
+        loadQuestions();
         flushQueue();
       },
       onLost: () => {
         // Stream đứt (tunnel đổi, mobile ngủ, server restart) — refetch full
-        // ngay để không đứng hình chờ event kế tiếp.
+        // ngay để không đứng hình chờ event kế tiếp. Câu hỏi/permission cũng
+        // phải nạp lại: agent đang CHỜ trả lời thì sẽ không bắn event mới nữa,
+        // nên thiếu bước này là thẻ câu hỏi không bao giờ hiện khi mở lại app.
         loadMessages();
         loadStatus();
+        loadPermissions();
+        loadQuestions();
       },
     });
     const refetchVisible = () => {
@@ -594,10 +663,14 @@ export function ChatPage({ route }) {
         lastEventAt.current = Date.now();
         loadMessages();
         loadStatus();
+        loadPermissions();
+        loadQuestions();
       }
     };
     const onOnline = () => {
       lastEventAt.current = Date.now();
+      loadPermissions();
+      loadQuestions();
       flushQueue();
     };
     document.addEventListener("visibilitychange", refetchVisible);
@@ -608,6 +681,7 @@ export function ChatPage({ route }) {
       aliveRef.current = false;
       clearTimeout(statusTimer);
       clearTimeout(otherTimer);
+      clearQuestionRetry();
       clearTimeout(settleTimerRef.current);
       settleTimerRef.current = null;
       cancelTick();
@@ -639,13 +713,17 @@ export function ChatPage({ route }) {
         lastEventAt.current = Date.now();
         loadMessages();
         loadStatus();
+        // Kênh chết ngầm trong lúc agent chờ câu trả lời: không có event mới
+        // nào tới nữa, nên cũng phải hỏi lại permission/question ở đây.
+        loadPermissions();
+        loadQuestions();
       }
     }, 4_000);
     return () => {
       clearInterval(poll);
       clearInterval(watch);
     };
-  }, [running, wsId, sessionId, loadMessages, loadStatus]);
+  }, [running, wsId, sessionId, loadMessages, loadStatus, loadPermissions, loadQuestions]);
 
   useEffect(() => {
     if (messages === null) return;
@@ -806,6 +884,19 @@ export function ChatPage({ route }) {
     });
   }
 
+  /** Nút Branch ở đầu màn: nhánh cả phần lịch sử đang thấy sang phiên mới
+   *  rồi mở phiên đó. Có tin bị revert che thì mốc là tin đầu tiên bị che —
+   *  nhánh không kéo theo phần đã hoàn tác. */
+  function branchSession() {
+    return run("fork", async () => {
+      const boundary = resolveBranchBoundaryId(messagesRef.current ?? [], revertId);
+      const created = await owFork(wsId, sessionId, boundary ?? "");
+      if (created?.id) {
+        navigate(`#/ws/${encodeURIComponent(wsId)}/chat/${encodeURIComponent(created.id)}`);
+      }
+    });
+  }
+
   function deleteMessage(messageId) {
     return run("delete", async () => {
       // Engine v2 không có route xoá-một-tin: owDeleteMessage ném lỗi và
@@ -839,7 +930,16 @@ export function ChatPage({ route }) {
     await run("answer", async () => {
       // Bộ dịch ép nhãn -> value + kiểu theo từng field của form rồi POST.
       await owReplyQuestion(wsId, request, selections);
+      questionsRef.current = (questionsRef.current ?? []).filter((q) => q.id !== request.id);
       setQuestions((prev) => prev.filter((q) => q.id !== request.id));
+    });
+  }
+
+  async function rejectQuestion(request) {
+    await run("answer", async () => {
+      await owRejectQuestion(wsId, request);
+      questionsRef.current = (questionsRef.current ?? []).filter((x) => x.id !== request.id);
+      setQuestions((prev) => prev.filter((x) => x.id !== request.id));
     });
   }
 
@@ -1122,6 +1222,21 @@ export function ChatPage({ route }) {
   const visible = applyRevertCursor(messages, revertId);
   const hiddenCount = hiddenCountByRevert(messages, revertId);
   const myQuestions = questionsForSession(questions, sessionId);
+  // Tool `question` đang chờ trong transcript: ghép với form đang chờ (1-1
+  // theo thứ tự) để vẽ thẻ trả lời NGAY tại chỗ tool gọi. Form đã vẽ inline
+  // thì đầu trang không lặp lại.
+  const toolQuestionMatches = useMemo(() => matchQuestionForms(visible, myQuestions), [visible, myQuestions]);
+  const inlineFormIds = useMemo(() => inlineQuestionFormIds(toolQuestionMatches), [toolQuestionMatches]);
+  const topQuestions = useMemo(
+    () => myQuestions.filter((q) => !inlineFormIds.has(String(q?.id ?? ""))),
+    [myQuestions, inlineFormIds]
+  );
+  const questionFormByPart = useMemo(() => {
+    const map = new WeakMap();
+    for (const m of toolQuestionMatches) map.set(m.part, m.form ? { form: m.form } : { tool: true });
+    return map;
+  }, [toolQuestionMatches]);
+  const questionFormFor = useCallback((part) => questionFormByPart.get(part) ?? null, [questionFormByPart]);
   const todo = todoProgress(todos);
   // Tiền phiên: cộng theo tin assistant (lib/session-cost). `label` rỗng nghĩa
   // là chưa có gì để hiện — ẩn luôn, đừng in "$0.00" ra màn.
@@ -1152,6 +1267,17 @@ export function ChatPage({ route }) {
           {costView.label ? ` · ${costView.label}` : ""}
         </span>
         <div class="page-actions">
+          {/* Branch = fork toàn bộ phần đang thấy sang phiên mới (engine chép
+              hết lịch sử khi không có `before`). Chưa có tin nào thì không có
+              gì để nhánh — khoá lại thay vì tạo phiên rỗng. */}
+          <button
+            type="button"
+            class="btn small ghost"
+            onClick={branchSession}
+            disabled={Boolean(busyAction) || visible.length === 0}
+          >
+            {busyAction === "fork" ? "Branching…" : "Branch"}
+          </button>
           <button type="button" class="btn small ghost" onClick={openRename} disabled={Boolean(busyAction)}>
             Rename
           </button>
@@ -1167,48 +1293,6 @@ export function ChatPage({ route }) {
           {compactHint(compact.level, { turnsSince: compact.turnsSince })}
         </Banner>
       )}
-
-      {myQuestions.map((q) => (
-        <QuestionCard
-          key={q.id}
-          request={q}
-          busy={busyAction === "answer"}
-          onAnswer={answerQuestion}
-          onReject={() =>
-            run("answer", async () => {
-              await owRejectQuestion(wsId, q);
-              setQuestions((prev) => prev.filter((x) => x.id !== q.id));
-            })
-          }
-        />
-      ))}
-
-      {permissions.map((p) => {
-        const pid = p.id ?? p.requestID;
-        const busy = permissionBusy === pid;
-        return (
-        <div class="permission-card" key={pid}>
-          <b>Agent needs permission</b>
-          <div style="margin-top:6px" class="mono">
-            {p.title ?? p.pattern ?? JSON.stringify(p).slice(0, 160)}
-          </div>
-          <div class="actions">
-            {/* Ba nút khớp đúng ba giá trị engine nhận (`reply`). Trước đây
-                gộp còn hai nút và gửi field sai nên thẻ không bao giờ biến mất
-                — xem permissionReplyBody trong lib/session-steer. */}
-            <button class="btn small" disabled={busy} onClick={() => replyPermission(p, "once")}>
-              Allow
-            </button>
-            <button class="btn small ghost" disabled={busy} onClick={() => replyPermission(p, "always")}>
-              Always allow
-            </button>
-            <button class="btn small danger" disabled={busy} onClick={() => replyPermission(p, "reject")}>
-              Deny
-            </button>
-          </div>
-        </div>
-        );
-      })}
 
       <div class="chat-list">
         {/* Tóm tắt sinh ra lúc nén — mặc định ĐÓNG giống hàng tool/suy luận,
@@ -1245,6 +1329,11 @@ export function ChatPage({ route }) {
             message={m}
             wsId={wsId}
             onMenu={setMenu}
+            onZoom={setZoom}
+            questionFormFor={questionFormFor}
+            onAnswerQuestion={answerQuestion}
+            onRejectQuestion={rejectQuestion}
+            answerBusy={busyAction === "answer"}
           />
         ))}
         {/* Dòng trạng thái DUY NHẤT phát ngôn cho screen reader (aria-live):
@@ -1273,6 +1362,48 @@ export function ChatPage({ route }) {
           )}
         </div>
       </div>
+
+      {/* Thẻ câu hỏi + xin phép neo NGAY TRÊN composer (dưới transcript) thay
+          vì trên đầu trang: mở phiên dài là app tự cuộn xuống đáy, thẻ ở đầu
+          lóe lên một thoáng rồi cuộn khỏi màn hình ("hiện rồi biến mất"). Ở
+          đây thẻ luôn nằm trong tầm mắt, cạnh nút gửi. Thẻ đã vẽ inline theo
+          tool (topQuestions loại trừ) thì không lặp lại ở đây. */}
+      {topQuestions.map((q) => (
+        <QuestionCard
+          key={q.id}
+          request={q}
+          busy={busyAction === "answer"}
+          onAnswer={answerQuestion}
+          onReject={() => rejectQuestion(q)}
+        />
+      ))}
+
+      {permissions.map((p) => {
+        const pid = p.id ?? p.requestID;
+        const busy = permissionBusy === pid;
+        return (
+        <div class="permission-card" key={pid}>
+          <b>Agent needs permission</b>
+          <div style="margin-top:6px" class="mono">
+            {p.title ?? p.pattern ?? JSON.stringify(p).slice(0, 160)}
+          </div>
+          <div class="actions">
+            {/* Ba nút khớp đúng ba giá trị engine nhận (`reply`). Trước đây
+                gộp còn hai nút và gửi field sai nên thẻ không bao giờ biến mất
+                — xem permissionReplyBody trong lib/session-steer. */}
+            <button class="btn small" disabled={busy} onClick={() => replyPermission(p, "once")}>
+              Allow
+            </button>
+            <button class="btn small ghost" disabled={busy} onClick={() => replyPermission(p, "always")}>
+              Always allow
+            </button>
+            <button class="btn small danger" disabled={busy} onClick={() => replyPermission(p, "reject")}>
+              Deny
+            </button>
+          </div>
+        </div>
+        );
+      })}
 
       {/* Nút "về tin mới nhất" neo ngay TRÊN composer. `.composer` đã là
           `position: sticky` nên nó là containing block của phần tử absolute
@@ -1475,6 +1606,8 @@ export function ChatPage({ route }) {
           onClose={() => setRenaming(false)}
         />
       )}
+
+      <Lightbox item={zoom} onClose={() => setZoom(null)} />
     </>
   );
 }

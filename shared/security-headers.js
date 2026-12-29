@@ -25,7 +25,13 @@ export const CSP_DIRECTIVES = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
+  // data: = ảnh tool trả về dạng data URI; blob: = preview file trong workspace;
+  // https: = ảnh nhúng trong nội dung web mà agent đọc về (parity desktop —
+  // trước chỉ có 'self' nên ảnh ngoài bị chặn sạch). Chỉ https, không mở http:.
+  "img-src 'self' data: blob: https:",
+  // media-src cho <video> tool trả về — cùng bộ nguồn với img-src (default-src
+  // 'self' một mình sẽ chặn mọi video ngoài origin).
+  "media-src 'self' data: blob: https:",
   "connect-src 'self'",
   "manifest-src 'self'",
   "object-src 'none'",

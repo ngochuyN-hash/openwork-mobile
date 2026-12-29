@@ -104,3 +104,24 @@ export function parsePermanentKey(raw) {
   if (new RegExp(`^${TOKEN_PREFIX_SOURCE}[0-9a-f]{8,}$`, "i").test(bare)) return { token: bare, tenant: "" };
   return null;
 }
+
+/**
+ * Bóc link/QR ghép một lần dạng ...#p=<code>&m=<phòng> thành {code, tenant}
+ * (tenant đã qua normalizeTenant) hoặc null khi không phải link ghép. Companion
+ * của parsePermanentKey (cái kia bắt link master #t=). Đường scan/paste của màn
+ * pairing dùng nó để một mã QR quét được hoặc link dán vào ghép ngay — người
+ * dùng không phải gõ code lẫn tên phòng. `code` trả nguyên văn như trong link
+ * (bridge đặt #p= là code thô, không dấu gạch), nên caller đưa thẳng vào
+ * pairWithCode giống hệt đường auto-pair từ location.hash.
+ */
+export function parsePairingLink(raw) {
+  const text = String(raw ?? "").trim();
+  const fromLink = new RegExp(
+    `#${PAIR_CODE_HASH}=([^&\\s]+)(?:&${TENANT_HASH_KEY}=([^&\\s]+))?`
+  ).exec(text);
+  if (!fromLink?.[1]) return null;
+  return {
+    code: decodeURIComponent(fromLink[1]),
+    tenant: fromLink[2] ? normalizeTenant(decodeURIComponent(fromLink[2])) : "",
+  };
+}

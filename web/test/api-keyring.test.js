@@ -23,6 +23,22 @@ const api = {
 
 const readKeys = () => JSON.parse(localStorage.getItem("owm_keys") ?? "null");
 
+// Node không có window.dispatchEvent thật (shim để window = globalThis) — ghim
+// lại bằng stub để đếm sự kiện mà không đụng helpers/shim.js dùng chung. Trả
+// hàm restore: gọi trong finally, trả lại mảng sự kiện đã bắn.
+function stubKeyEvents() {
+  const events = [];
+  const origDispatch = window.dispatchEvent;
+  window.dispatchEvent = (e) => {
+    events.push(e?.type);
+    return true;
+  };
+  return () => {
+    window.dispatchEvent = origDispatch;
+    return events;
+  };
+}
+
 beforeEach(() => {
   globalThis.localStorage = createStorageShim();
 });
@@ -91,6 +107,133 @@ test("removing the last key clears owm_token/owm_tenant (back to pairing)", () =
   assert.equal(api.getToken(), "");
   assert.equal(api.getTenant(), "");
   assert.equal(readKeys().length, 0);
+});
+
+// ---- listKeys: bản chép cờ active ----
+
+test("listKeys returns every key and flags the ACTIVE one", () => {
+  api.addKey({ tenant: "a", token: "tok-a", name: "A" });
+  api.addKey({ tenant: "b", token: "tok-b", name: "B" });
+  api.setToken("tok-b");
+  api.setTenant("b", "B");
+
+  const keys = api.listKeys();
+  assert.equal(keys.length, 2);
+  const a = keys.find((k) => k.tenant === "a");
+  const b = keys.find((k) => k.tenant === "b");
+  assert.equal(a.active, false);
+  assert.equal(b.active, true);
+  assert.equal(b.token, "tok-b");
+  assert.equal(b.name, "B");
+  assert.equal(typeof b.addedAt, "number");
+});
+
+test("listKeys flags the roomless key (tenant \"\") when no room is active", () => {
+  api.addKey({ tenant: "", token: "tok-main", name: "Main" });
+  api.addKey({ tenant: "a", token: "tok-a" });
+  api.setToken("tok-main"); // active = máy chính, không phòng
+
+  const main = api.listKeys().find((k) => k.tenant === "");
+  assert.equal(main.active, true);
+  assert.equal(api.listKeys().find((k) => k.tenant === "a").active, false);
+});
+
+test("listKeys returns COPIES: editing the result never touches the stored keyring", () => {
+  api.addKey({ tenant: "a", token: "tok-a" });
+  const keys = api.listKeys();
+  keys[0].token = "forged";
+  keys.pop();
+  assert.equal(readKeys()[0].token, "tok-a");
+  assert.equal(readKeys().length, 1);
+});
+
+// ---- switchKey: đổi máy active KHÔNG phá chùm ----
+
+test("switchKey switches token + tenant + name and keeps every other key", () => {
+  api.addKey({ tenant: "a", token: "tok-a", name: "A" });
+  api.addKey({ tenant: "b", token: "tok-b", name: "B" });
+  api.setToken("tok-a");
+  api.setTenant("a", "A");
+
+  const restore = stubKeyEvents(); // notifyKeysChanged cần window.dispatchEvent
+  try {
+    assert.equal(api.switchKey("B"), true); // normalizeTenant qua contract, chữ hoa vẫn tới được
+    assert.equal(api.getToken(), "tok-b");
+    assert.equal(api.getTenant(), "b");
+    assert.equal(api.getTenantName(), "B");
+  } finally {
+    restore();
+  }
+  // Chùm chìa nguyên vẹn: máy cũ vẫn paired, token cũ chưa bị xóa.
+  const keys = readKeys();
+  assert.equal(keys.length, 2);
+  assert.equal(keys.some((k) => k.tenant === "a" && k.token === "tok-a"), true);
+  assert.equal(keys.some((k) => k.tenant === "b" && k.token === "tok-b"), true);
+});
+
+test("switchKey to the roomless key clears the stale room (clearTenant BEFORE setTenant)", () => {
+  api.addKey({ tenant: "a", token: "tok-a", name: "A" });
+  api.addKey({ tenant: "", token: "tok-main", name: "Main" });
+  api.setToken("tok-a");
+  api.setTenant("a", "A");
+
+  const restore = stubKeyEvents();
+  try {
+    assert.equal(api.switchKey(""), true);
+  } finally {
+    restore();
+  }
+  assert.equal(api.getToken(), "tok-main");
+  assert.equal(api.getTenant(), "");
+  // Phòng cũ phải biến mất khỏi storage luôn: setTenant("") cố ý KHÔNG ghi,
+  // nên thiếu clearTenant thì owm_tenant còn nguyên và mọi request đi nhầm phòng.
+  assert.equal(localStorage.getItem("owm_tenant"), null);
+  assert.equal(localStorage.getItem("owm_tenant_name"), null);
+});
+
+test("switchKey returns false for an unknown tenant and changes nothing", () => {
+  api.addKey({ tenant: "a", token: "tok-a", name: "A" });
+  api.setToken("tok-a");
+  api.setTenant("a", "A");
+
+  assert.equal(api.switchKey("zzz"), false);
+  assert.equal(api.getToken(), "tok-a");
+  assert.equal(api.getTenant(), "a");
+  assert.equal(readKeys().length, 1);
+});
+
+test("switchKey returns false when the key is already active (and fires no event)", () => {
+  api.addKey({ tenant: "a", token: "tok-a", name: "A" });
+  api.addKey({ tenant: "b", token: "tok-b", name: "B" });
+  api.setToken("tok-a");
+  api.setTenant("a", "A");
+
+  const restore = stubKeyEvents();
+  try {
+    assert.equal(api.switchKey("a"), false); // đã active rồi: không đổi, không bắn
+    assert.equal(api.switchKey("b"), true); // đổi thật
+    assert.equal(api.switchKey("b"), false); // lần hai: đã active rồi
+  } finally {
+    restore();
+  }
+  const events = restore();
+  assert.deepEqual(events, ["owm:keys"]);
+});
+
+test("switchKey notifies the app (owm:keys) exactly once per real switch", () => {
+  api.addKey({ tenant: "a", token: "tok-a" });
+  api.addKey({ tenant: "b", token: "tok-b" });
+  api.setToken("tok-a");
+  api.setTenant("a");
+
+  const restore = stubKeyEvents();
+  try {
+    assert.equal(api.switchKey("b"), true);
+    assert.equal(api.switchKey("a"), true);
+  } finally {
+    restore();
+  }
+  assert.deepEqual(restore(), ["owm:keys", "owm:keys"]);
 });
 
 // ---- migrateKeys (old single token -> owm_keys) ----

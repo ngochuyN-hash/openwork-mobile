@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useMemo } from "preact/hooks";
 import { apiState, apiWakeOpenWork, apiRecheck, apiOpenWorkPath } from "./api.js";
-import { getToken } from "./lib/identity-store.js";
+import { getToken, parsePairingLink } from "./lib/identity-store.js";
 import { parseHashRoute } from "./lib/route.js";
 import { errorSentence, isUnpaired, networkErrorMessage } from "./lib/net.js";
 import { BackIcon, WsIcon, GearIcon, MessageIcon } from "./components/icons.jsx";
@@ -42,6 +42,18 @@ export function navigate(hash) {
 
 export function App() {
   const [paired, setPaired] = useState(Boolean(getToken()));
+  // Luồng "thêm máy": vẽ màn pairing KHI ĐÃ paired mà KHÔNG đụng tới chùm chìa
+  // (apiPair tự addKey chìa mới, giữ nguyên chìa máy cũ — khác luồng đăng nhập
+  // lúc chưa paired). Tắt cờ khi ghép xong; tải lại trang cũng tắt (state không
+  // bền), nên không có đường nào kẹt người dùng ở màn pairing vĩnh viễn.
+  // Link ghép trong URL (#p=...&m=...) phải mở màn "thêm máy" KỂ CẢ khi máy đã
+  // paired — nếu không, quét QR máy thứ hai trên điện thoại đã có chìa sẽ rơi
+  // thẳng vào màn chính và mã trong link bị bỏ qua. Dùng parsePairingLink (thuần,
+  // KHÔNG xoá hash) chứ không phải pairingCodeFromHash: cái sau tiêu thụ hash
+  // bằng replaceState, PairingScreen sẽ không còn gì để ghép.
+  const [addMachine, setAddMachine] = useState(
+    () => Boolean(getToken()) && Boolean(parsePairingLink(location.hash))
+  );
   const [route, setRoute] = useState(parseHash());
   const [state, setState] = useState(null); // bridge state (poll nhẹ)
   // Trang con mượn topbar cho nút Trở lại/Đóng của nó (vd FileViewer).
@@ -49,6 +61,8 @@ export function App() {
 
   useEffect(() => {
     const onHash = () => {
+      // Điều hướng cùng-trang tới link ghép (PWA đang mở): mở màn thêm máy luôn.
+      if (getToken() && parsePairingLink(location.hash)) setAddMachine(true);
       setRoute(parseHash());
       setTopBackOverride(null);
     };
@@ -96,7 +110,25 @@ export function App() {
     return () => window.removeEventListener("owm:keys", onKeys);
   }, [refreshState]);
 
+  // Đăng nhập lần đầu (chưa paired): giữ nguyên hành vi cũ — onPaired chỉ bật
+  // cờ paired, App vẽ lại và poll state mới.
   if (!paired) return <PairingScreen onPaired={() => setPaired(true)} />;
+
+  // Thêm máy (từ Cài đặt): cùng màn pairing, nhưng khi ghép xong phải TẮT cờ
+  // (về lại Cài đặt) và poll ngay máy vừa ghép — chìa máy cũ vẫn nằm trong
+  // chùm, người dùng đổi qua lại ở thẻ "Máy".
+  if (addMachine) {
+    return (
+      <PairingScreen
+        onPaired={() => {
+          setAddMachine(false);
+          setPaired(true);
+          refreshState();
+        }}
+        onCancel={() => setAddMachine(false)}
+      />
+    );
+  }
 
   // `view` đưa xuống để banner biết mình đang vẽ ở route nào: bản sửa đường
   // dẫn trong banner phải IM LẶNG ở #/settings vì trang đó đã có bản riêng
@@ -142,7 +174,7 @@ export function App() {
       title = "Workspace";
       break;
     case "settings":
-      view = <SettingsPage state={state} onRecheck={refreshState} onUnpaired={() => setPaired(false)} />;
+      view = <SettingsPage state={state} onRecheck={refreshState} onUnpaired={() => setPaired(false)} onAddMachine={() => setAddMachine(true)} />;
       title = "Settings";
       break;
     default:

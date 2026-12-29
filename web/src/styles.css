@@ -1066,6 +1066,73 @@ label.field {
   border: 1px solid var(--border);
   border-radius: 8px;
 }
+/* Ảnh tool trả về (data URI) vẽ trong fold của hàng tool. max-height giữ một
+   ảnh chụp màn hình cao không chiếm trọn màn hình điện thoại. */
+.tool-images {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2, 8px);
+  margin-top: var(--sp-2, 8px);
+}
+.tool-img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  max-height: 70vh;
+  object-fit: contain;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  cursor: zoom-in;
+}
+/* Video tool trả về: trình phát của chính trình duyệt (controls + fullscreen). */
+.tool-video {
+  display: block;
+  width: 100%;
+  max-height: 70vh;
+  margin-top: var(--sp-2, 8px);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #000;
+}
+/* Ảnh trong markdown cũng bấm để phóng to. */
+.msg-md img {
+  cursor: zoom-in;
+}
+
+/* Viewer toàn màn hình cho ảnh/video trong chat. z-index cao hơn mọi overlay
+   sẵn có (thấp nhất trong file là 50). */
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: rgba(0, 0, 0, 0.92);
+}
+.lightbox-media {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 6px;
+}
+.lightbox-close {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  z-index: 1;
+  width: 40px;
+  height: 40px;
+  font-size: 26px;
+  line-height: 1;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.14);
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
 /* Bảng: cuộn ngang thay vì bóp cột. Không có hộp này thì cột số trên máy
    hẹp bị dồn về 1-2 ký tự và dấu `|` chồng lên nhau. */
 .md-table-wrap {
@@ -1679,6 +1746,95 @@ label.field {
   text-align: center;
   margin-top: 18px;
   line-height: 1.5;
+}
+
+/* ---------- Pairing: QR scan (the default way in) ---------- */
+.pair-scan {
+  margin-bottom: 4px;
+}
+.pair-scan-live {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+/* Square viewfinder: the video is cover-cropped inside it so the QR sits in a
+   predictable box regardless of the phone's sensor aspect ratio. */
+.qr-scan {
+  position: relative;
+  width: min(72vw, 300px);
+  aspect-ratio: 1 / 1;
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: #0b0d10;
+}
+.qr-scan-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+/* The detect() source canvas — never displayed. */
+.qr-scan-canvas {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+/* Corner brackets marking where to hold the code. */
+.qr-scan-frame {
+  position: absolute;
+  inset: 12%;
+  pointer-events: none;
+}
+.qr-scan-corner {
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  border: 3px solid rgba(255, 255, 255, 0.92);
+  border-radius: 3px;
+}
+.qr-scan-corner.tl { top: 0; left: 0; border-right: none; border-bottom: none; }
+.qr-scan-corner.tr { top: 0; right: 0; border-left: none; border-bottom: none; }
+.qr-scan-corner.bl { bottom: 0; left: 0; border-right: none; border-top: none; }
+.qr-scan-corner.br { bottom: 0; right: 0; border-left: none; border-top: none; }
+.pair-scan-hint {
+  color: var(--text-dim);
+  font-size: 13px;
+  text-align: center;
+  margin: 0;
+  line-height: 1.5;
+}
+.pair-scan-msg {
+  color: var(--text-dim);
+  font-size: 13px;
+  text-align: center;
+  margin: 10px 0 0;
+  line-height: 1.5;
+}
+.pair-scan-btn {
+  margin-top: 2px;
+}
+.pair-paste-row {
+  margin-top: 12px;
+}
+.pair-paste-row .btn {
+  width: 100%;
+  min-height: 44px;
+}
+/* Scannable QR in Settings -> "Pair another device" (one-time code, safe to
+   show on screen). Sits above the code so a phone can just scan it. */
+.pair-qr {
+  text-align: center;
+  margin: 4px 0;
+}
+.pair-qr svg {
+  width: min(200px, 58vw);
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
 }
 
 /* ---------- Misc ---------- */

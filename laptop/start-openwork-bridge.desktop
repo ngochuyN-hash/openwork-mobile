@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Start OpenWork Bridge
+Comment=Make this laptop reachable from the OpenWork Mobile phone app
+Exec=bash -c 'bash "$(dirname "$0")/start-bridge.sh"; echo; read -r -p "Press Enter to close this window..." _' %k
+Icon=network-wireless
+Terminal=true
+Categories=Network;

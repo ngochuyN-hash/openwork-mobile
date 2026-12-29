@@ -12,7 +12,8 @@ import {
   owEngineReloadAll,
 } from "../api.js";
 import { getTenant, getTenantName, getToken } from "../lib/identity-store.js";
-import { notifyKeysChanged, removeKey } from "../lib/keyring.js";
+import { normalizeTenant } from "../../../shared/contract.js";
+import { listKeys, notifyKeysChanged, removeKey, switchKey } from "../lib/keyring.js";
 import { unwrap } from "../lib/format.js";
 import { createTapGuard } from "../lib/tap-guard.js";
 import { UNPAIRED_SENTENCE, errorSentence, isUnpaired } from "../lib/net.js";
@@ -21,6 +22,8 @@ import {
   pairingDeadline,
   pairingSecondsLeft,
 } from "../lib/pairing-code.js";
+import { qrSvg } from "../lib/qr-ascii.js";
+import { webBuildId } from "../lib/format.js";
 import { useConfirm, Banner } from "../components/ui.jsx";
 import { PcsIcon } from "../components/icons.jsx";
 import { OpenWorkFix } from "../components/openwork-fix.jsx";
@@ -41,7 +44,7 @@ import {
 } from "../lib/settings-state.js";
 import { navigate } from "../app.jsx";
 
-export function SettingsPage({ state, onRecheck, onUnpaired }) {
+export function SettingsPage({ state, onRecheck, onUnpaired, onAddMachine }) {
   const [busy, setBusy] = useState(false);
   const [waking, setWaking] = useState(false);
   const [wakeMsg, setWakeMsg] = useState("");
@@ -329,6 +332,10 @@ export function SettingsPage({ state, onRecheck, onUnpaired }) {
       setPairing({
         codeFormatted: p.codeFormatted || `${String(p.code ?? "").slice(0, 4)}-${String(p.code ?? "").slice(4)}`,
         pairUrl: p.pairUrl ?? "",
+        // ASCII QR of the invite link (bridge renders it with qrcode-terminal).
+        // Stored so the section can draw a scannable QR — the default way to add
+        // another device. Single-use + 30-min expiry, so safe to show on screen.
+        qr: p.qr ?? "",
         deadline: pairingDeadline(p.secondsLeft, Date.now()),
       });
       setPairingLeft(p.secondsLeft ?? 0);
@@ -401,6 +408,21 @@ export function SettingsPage({ state, onRecheck, onUnpaired }) {
         }
       },
     });
+  }
+
+  // Đổi máy đang kết nối: switchKey đổi token/phòng và bắn "owm:keys" — App
+  // (đã có listener) vẽ lại và poll máy mới, thẻ này tự vẽ lại badge "active"
+  // vì listKeys() được gọi ngay lúc render. KHÔNG xóa chìa nào: máy cũ vẫn
+  // nằm trong chùm, bấm vào hàng của nó là quay lại. Chìa khoá theo tenant
+  // (tapGuard keyed) để hai hàng khác nhau không chặn lẫn nhau.
+  function switchMachine(tenant) {
+    const guardKey = `switch:${normalizeTenant(tenant) || "main"}`;
+    if (!tapGuard.begin(guardKey)) return;
+    try {
+      switchKey(tenant);
+    } finally {
+      tapGuard.end(guardKey);
+    }
   }
 
   // Trạng thái tunnel lấy từ `state.tunnel` (bridge/src/index.js gửi kèm mọi
@@ -612,6 +634,58 @@ export function SettingsPage({ state, onRecheck, onUnpaired }) {
         </div>
       </div>
 
+      {/* Chùm chìa nhiều máy: mỗi máy đã ghép với điện thoại này một hàng, bấm
+          là đổi máy đang kết nối (switchKey), chìa máy cũ vẫn giữ nguyên —
+          khác nút Unpair ở thẻ trên (removeKey PHÁ chìa). Danh sách đọc ngay
+          lúc render qua listKeys(), nên cờ active tự cập nhật khi App vẽ lại
+          sau sự kiện "owm:keys" mà không cần state riêng ở đây. */}
+      <div class="card">
+        <h3>Machines</h3>
+        <p class="sheet-body">Computers this phone keeps a key for. Tap one to switch — the others stay paired.</p>
+
+        <div style="margin-top:var(--sp-2);padding-top:var(--sp-3);border-top:1px solid var(--border)">
+          {listKeys().map((m) => {
+            // Tên do máy đặt lúc ghép; thiếu thì dùng phòng, máy chính (không
+            // phòng) hiển thị "main machine".
+            const label = m.name || m.tenant || "main machine";
+            return (
+              <div
+                class="file-row"
+                key={m.tenant || "__main__"}
+                role="button"
+                tabIndex={0}
+                aria-label={m.active ? `Connected to ${label}` : `Switch to ${label}`}
+                style={m.active ? "cursor:default" : undefined}
+                onClick={() => switchMachine(m.tenant)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    switchMachine(m.tenant);
+                  }
+                }}
+              >
+                <span class="icon"><PcsIcon size={20} /></span>
+                <span class="name">
+                  {label}
+                  <span class="pair-hint" style="display:block">
+                    added {formatDeviceTime(m.addedAt)}
+                  </span>
+                </span>
+                {m.active && <span class="badge ok">active</span>}
+              </div>
+            );
+          })}
+
+          {/* Thêm máy khác mà không mất máy đang dùng: mở màn pairing (App.jsx),
+              ghép xong tự về lại trang này với máy mới đã active. */}
+          <div class="page-actions" style="margin-top:var(--sp-3)">
+            <button type="button" class="btn small" onClick={onAddMachine}>
+              Add machine
+            </button>
+          </div>
+        </div>
+      </div>
+
       <div class="card">
         <h3>Paired devices</h3>
         <p class="sheet-body">This device: <b>{thisDeviceLabel || "—"}</b></p>
@@ -629,15 +703,23 @@ export function SettingsPage({ state, onRecheck, onUnpaired }) {
             </button>
           ) : (
             <div>
+              {pairing.qr ? (
+                <div
+                  class="pair-qr"
+                  dangerouslySetInnerHTML={{ __html: qrSvg(pairing.qr, { cell: 6 }) }}
+                />
+              ) : null}
+              <p class="sheet-body" style="text-align:center;margin:8px 0 6px">
+                {pairing.qr
+                  ? "Scan with the new device — on the phone: Settings → Add machine → Scan QR. Or use the code / invite link below."
+                  : "On the new device: open the app → Login screen → enter the code below, or open the invite link."}
+              </p>
               <div class="row-between" style="margin-bottom:4px">
                 <span class="mono pair-code">{pairing.codeFormatted}</span>
                 <span class={`badge ${pairingLeft > 0 ? "busy" : "err"}`}>
                   {pairingLeft > 0 ? `${formatPairingCountdown(pairingLeft)} left` : "expired"}
                 </span>
               </div>
-              <p class="sheet-body">
-                On the new device: open the app → Login screen → enter the code above, or open the invite link. The code works exactly once.
-              </p>
               <div class="page-actions">
                 <button type="button" class="btn small ghost" onClick={copyPairUrl}>
                   Copy invite link
@@ -692,6 +774,9 @@ export function SettingsPage({ state, onRecheck, onUnpaired }) {
           </div>
         )}
       </div>
+      <p class="hint" style="margin-top:12px">
+        Phone app build {webBuildId(import.meta.url) || "dev"}
+      </p>
     </>
   );
 }

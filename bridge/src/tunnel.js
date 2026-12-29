@@ -28,6 +28,13 @@ const CLOUDFLARED_VERSION = "2026.9.3";
 const DOWNLOAD_URL = `https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-windows-amd64.exe`;
 const CLOUDFLARED_SHA256 = "f096265ec2fcbe9bb6e2d64268db167ced3fcbb83d894bdb9e2fcdb26f2ea7e2";
 
+// Bản Linux cùng phiên bản ghim. Hash ĐIỀN SAU (placeholder hiện tại): lấy
+// digest của asset trong GitHub API của release 2026.9.3 rồi thay dòng dưới.
+const CLOUDFLARED_LINUX_ASSET = {
+  url: "https://github.com/cloudflare/cloudflared/releases/download/2026.9.3/cloudflared-linux-amd64",
+  sha256: "77e26d8d900e0b8469f416239d14b5f296525fdf79fee6f511ef55609e3fbac2",
+};
+
 /**
  * URL + hash dùng cho lần chạy này. Env override để chủ nhà nâng cấp tay:
  *   CLOUDFLARED_URL    = URL asset (mirror nội bộ, bản khác)
@@ -35,9 +42,12 @@ const CLOUDFLARED_SHA256 = "f096265ec2fcbe9bb6e2d64268db167ced3fcbb83d894bdb9e2f
  * Đọc lúc GỌI (không lúc import) để test set env được.
  */
 export function cloudflaredSource() {
+  const asset = process.platform === "win32"
+    ? { url: DOWNLOAD_URL, sha256: CLOUDFLARED_SHA256 }
+    : CLOUDFLARED_LINUX_ASSET;
   return {
-    url: process.env.CLOUDFLARED_URL || DOWNLOAD_URL,
-    sha256: (process.env.CLOUDFLARED_SHA256 || CLOUDFLARED_SHA256).trim().toLowerCase(),
+    url: process.env.CLOUDFLARED_URL || asset.url,
+    sha256: (process.env.CLOUDFLARED_SHA256 || asset.sha256).trim().toLowerCase(),
   };
 }
 

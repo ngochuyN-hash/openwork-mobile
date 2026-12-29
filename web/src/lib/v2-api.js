@@ -108,16 +108,74 @@ function asObject(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
 
-/** Session.Message.ToolState v2 -> state v1 `{status, input, output, metadata}`. */
+/**
+ * state.content[] v2 -> danh sách ảnh `{mime, uri}`.
+ *
+ * Engine v2 nhét ảnh vào content của tool dưới dạng `{type:"file", uri, mime}`
+ * (thực tế: tool `read` trả ảnh dạng `data:image/...;base64,`). textOfContent
+ * chỉ giữ chữ, nên trước đây ảnh rơi mất hoàn toàn và mobile không bao giờ vẽ
+ * ra — desktop thì có. Hàm này vớt riêng ảnh ra để UI gắn vào `<img src>`.
+ *
+ * Chỉ nhận scheme `data:image/` và `http(s):` — uri đi thẳng vào `src`, nên
+ * scheme lạ (javascript:, file:, data:text/html...) bị bỏ.
+ */
+export function imageContentsV1(content) {
+  if (!Array.isArray(content)) return [];
+  const out = [];
+  for (const item of content) {
+    if (!item || typeof item !== "object") continue;
+    const mime = String(item.mime ?? item.mimeType ?? "");
+    if (!mime.startsWith("image/")) continue;
+    const uri =
+      typeof item.uri === "string" ? item.uri : typeof item.url === "string" ? item.url : "";
+    if (!/^(data:image\/|https?:\/\/)/i.test(uri)) continue;
+    out.push({ mime, uri });
+  }
+  return out;
+}
+
+/**
+ * Video items inside a tool's content — same shape as the images above
+ * (`{type:"file", uri, mime:"video/mp4"}`), rendered as a native <video>.
+ *
+ * Forward-looking: a full scan of the v2 history (54,776 messages) found no
+ * video parts at all — only image/png, image/jpeg and application/pdf. This
+ * makes the app ready for the day the engine sends one.
+ *
+ * Data-URI videos are size-capped: base64 inflates ~33% and a long clip would
+ * freeze the phone's tab. An oversized one is skipped rather than half-loaded;
+ * http(s) sources stream, so they need no cap.
+ */
+export const VIDEO_DATA_URI_MAX_CHARS = 64 * 1024 * 1024;
+
+export function videoContentsV1(content, maxChars = VIDEO_DATA_URI_MAX_CHARS) {
+  if (!Array.isArray(content)) return [];
+  const out = [];
+  for (const item of content) {
+    if (!item || typeof item !== "object") continue;
+    const mime = String(item.mime ?? item.mimeType ?? "");
+    if (!mime.startsWith("video/")) continue;
+    const uri =
+      typeof item.uri === "string" ? item.uri : typeof item.url === "string" ? item.url : "";
+    if (!/^(data:video\/|https?:\/\/)/i.test(uri)) continue;
+    if (uri.startsWith("data:") && uri.length > maxChars) continue;
+    out.push({ mime, uri });
+  }
+  return out;
+}
+
+/** Session.Message.ToolState v2 -> state v1 `{status, input, output, metadata, images, videos}`. */
 export function toolStateV1(state) {
   const status = String(state?.status ?? "");
   const metadata = asObject(state?.metadata);
+  const images = imageContentsV1(state?.content);
+  const videos = videoContentsV1(state?.content);
   if (status === "streaming") {
     // Model còn đang phát tham số: chưa có input dùng được.
-    return { status: "pending", input: {}, metadata };
+    return { status: "pending", input: {}, metadata, images, videos };
   }
   if (status === "running") {
-    return { status: "running", input: asObject(state?.input), metadata };
+    return { status: "running", input: asObject(state?.input), metadata, images, videos };
   }
   if (status === "error") {
     return {
@@ -126,6 +184,8 @@ export function toolStateV1(state) {
       output: textOfContent(state?.content),
       error: state?.error,
       metadata,
+      images,
+      videos,
     };
   }
   return {
@@ -133,6 +193,8 @@ export function toolStateV1(state) {
     input: asObject(state?.input),
     output: textOfContent(state?.content),
     metadata,
+    images,
+    videos,
   };
 }
 

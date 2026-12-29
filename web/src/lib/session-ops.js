@@ -13,6 +13,8 @@
 //     gồm M) thì phải gửi id của tin KẾ TIẾP M; nếu M là tin cuối thì fork
 //     toàn bộ (messageID rỗng).
 
+import { imageContentsV1, videoContentsV1 } from "./v2-api.js";
+
 /** Id thật của message trên server (bỏ qua id tự sinh phía client). */
 export function isRealMessageId(id) {
   return typeof id === "string" && id.startsWith("msg_");
@@ -90,6 +92,20 @@ export function resolveForkBoundaryId(messages, messageId) {
   return null;
 }
 
+/**
+ * Mốc `before` cho nút Branch ở đầu màn (nhánh TOÀN BỘ phần đang thấy).
+ * Không có con trỏ revert → null (engine chép trọn lịch sử). Có tin đang bị
+ * revert che → mốc là tin THẬT kế tiếp sau tin cuối cùng đang thấy, tức tin
+ * đầu tiên bị che: nhánh chỉ chép phần người dùng đang nhìn.
+ */
+export function resolveBranchBoundaryId(messages, revertMessageId = "") {
+  const list = Array.isArray(messages) ? messages : [];
+  const visible = applyRevertCursor(list, revertMessageId);
+  const last = visible[visible.length - 1];
+  if (!last) return null;
+  return resolveForkBoundaryId(list, messageIdOf(last));
+}
+
 /** Tiến độ todo của session: engine trả [{content,status,priority}]. */
 export function todoProgress(todos) {
   const list = Array.isArray(todos) ? todos : [];
@@ -101,6 +117,101 @@ export function todoProgress(todos) {
     pct: list.length ? Math.round((done / list.length) * 100) : 0,
     next: String(current?.content ?? ""),
   };
+}
+
+/**
+ * Tool `question` đang chờ trả lời trong transcript.
+ *
+ * Có lúc câu hỏi chỉ sống trong part tool (status running/pending) với args
+ * `{questions:[{header,question,options:[{label,description}],multiple|multiSelect,custom}]}`.
+ * Không nhận diện part này thì người dùng chỉ thấy JSON thô.
+ */
+export function isPendingQuestionTool(part) {
+  if (!part || part.type !== "tool") return false;
+  const name = String(part.tool ?? part.name ?? "");
+  if (name !== "question") return false;
+  const state = part.state ?? {};
+  const status = String(state.status ?? "");
+  if (status && !["pending", "running", "waiting"].includes(status)) return false;
+  if (typeof state.output === "string" && state.output) return false;
+  if (state.error) return false;
+  const input = state.input;
+  const questions = Array.isArray(input?.questions) ? input.questions : [];
+  return questions.length > 0;
+}
+
+/** Chuẩn hoá args của tool `question` về đúng view model của QuestionCard
+ *  (questionView đọc `multiple`/`custom` — tool dùng `multiSelect`, có thể
+ *  thiếu `custom` nên mặc định cho gõ tự do). */
+export function toolQuestionView(part) {
+  const input = part?.state?.input ?? {};
+  const list = Array.isArray(input.questions) ? input.questions : [];
+  return {
+    id: "",
+    items: list.map((q) => ({
+      question: String(q?.question ?? ""),
+      multiple: Boolean(q?.multiple ?? q?.multiSelect ?? false),
+      custom: q?.custom !== false,
+      options: (Array.isArray(q?.options) ? q.options : []).map((o) => ({
+        label: String(o?.label ?? ""),
+        description: String(o?.description ?? ""),
+      })),
+    })),
+  };
+}
+
+/**
+ * Ghép tool `question` đang chờ với form đang chờ của phiên (thường là 1-1,
+ * theo thứ tự xuất hiện). Trả về [{key, part, form|null}] để chat.jsx vẽ thẻ
+ * trả lời NGAY tại chỗ tool gọi thay vì chỉ ở đầu trang.
+ */
+export function matchQuestionForms(messages, forms) {
+  const list = Array.isArray(messages) ? messages : [];
+  const pending = Array.isArray(forms) ? forms : [];
+  const out = [];
+  let fi = 0;
+  for (const message of list) {
+    const parts = Array.isArray(message?.parts) ? message.parts : [];
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (!isPendingQuestionTool(part)) continue;
+      const form = fi < pending.length ? pending[fi] : null;
+      fi += 1;
+      out.push({
+        key: String(part?.id ?? part?.callId ?? `${messageIdOf(message)}#${i}`),
+        part,
+        form,
+      });
+    }
+  }
+  return out;
+}
+
+/** Id các form đã được vẽ inline theo tool — đầu trang chỉ hiện số còn lại. */
+export function inlineQuestionFormIds(matches) {
+  const ids = new Set();
+  for (const m of Array.isArray(matches) ? matches : []) {
+    const id = String(m?.form?.id ?? "");
+    if (id) ids.add(id);
+  }
+  return ids;
+}
+
+/** Gộp form riêng của phiên + form chung, dedupe theo id (riêng thắng).
+ *  Cả hai fetch đều lỗi (null, null) thì trả null để UI GIỮ thẻ đang hiện
+ *  thay vì xoá — mạng rớt một nhịp không được ăn mất câu hỏi vẫn đang chờ. */
+export function mergeQuestionLists(mine, all) {
+  if (mine === null && mine === all) return null;
+  const seen = new Set();
+  const merged = [];
+  const lists = [...(Array.isArray(mine) ? mine : []), ...(Array.isArray(all) ? all : [])];
+  for (const q of lists) {
+    const id = String(q?.id ?? "");
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    merged.push(q);
+  }
+  return merged;
 }
 
 /** Câu hỏi đang chờ của CHÍNH session này. */
@@ -190,6 +301,29 @@ export function toolTitle(part, max = 52) {
 }
 
 /** View model cho một hàng tool đã gộp. */
+/**
+ * Ảnh của một tool part. Trong chat có HAI shape cùng chạy:
+ *  - bản đã dịch (transcript refetch): toolStateV1 để sẵn `state.images`;
+ *  - bản thô (đang stream): part v2 nguyên khối, ảnh nằm trong `state.content`.
+ * Quét cả hai để ảnh hiện ngay khi agent vừa trả về, không phải chờ refetch.
+ */
+export function toolImages(state) {
+  const pre = Array.isArray(state?.images)
+    ? state.images.filter((i) => i && typeof i.uri === "string")
+    : [];
+  if (pre.length) return pre;
+  return imageContentsV1(state?.content);
+}
+
+/** Videos of a tool part — same two shapes as toolImages. */
+export function toolVideos(state) {
+  const pre = Array.isArray(state?.videos)
+    ? state.videos.filter((v) => v && typeof v.uri === "string")
+    : [];
+  if (pre.length) return pre;
+  return videoContentsV1(state?.content);
+}
+
 export function toolRowView(part) {
   const state = part?.state ?? {};
   const status = String(state.status ?? "");
@@ -205,6 +339,8 @@ export function toolRowView(part) {
     // output rỗng, nếu không body fold sẽ trống với tool vừa chạy xong.
     body: output || preview,
     input,
+    images: toolImages(state),
+    videos: toolVideos(state),
   };
 }
 

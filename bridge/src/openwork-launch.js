@@ -32,6 +32,10 @@ export function candidateExeEntries(configOpenworkExe = "") {
     ]) {
       out.push({ path, source: "wellknown" });
     }
+  } else {
+    // Linux (Debian, OpenWork desktop): 2 chỗ hay gặp, đứng SAU env/config.
+    out.push({ path: "/opt/OpenWork/OpenWork", source: "wellknown" });
+    out.push({ path: "/usr/bin/openwork", source: "wellknown" });
   }
   return out;
 }
@@ -60,7 +64,11 @@ export function isOpenWorkExeName(candidatePath) {
     return false;
   }
   // Windows không phân biệt hoa/thường trong tên file, nên so cũng vậy.
-  return basename(p).toLowerCase() === "openwork.exe";
+  const name = basename(p).toLowerCase();
+  if (process.platform === "win32") return name === "openwork.exe";
+  // Linux desktop: binary tên "openwork" (vd /usr/bin/openwork); .exe vẫn nhận
+  // cho case ai đó trỏ config vào bản Windows copy sang.
+  return name === "openwork.exe" || name === "openwork";
 }
 
 // Dọn đường dẫn người dùng gõ/dán từ điện thoại trước khi kiểm tra.

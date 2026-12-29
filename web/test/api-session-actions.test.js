@@ -216,3 +216,22 @@ test("owUnshareSession từ chối ngay ở client, không gửi request", async
     }
   );
 });
+
+// ---- Nhánh phiên: POST /api/session/:id/fork ----
+
+test("owFork gửi before = id tin kế tiếp và trả session mới đã bóc .data", async () => {
+  const seen = capture(200, { data: { id: "s2", title: "nhánh" } });
+  const created = await api.owFork("w1", "s1", "msg_next");
+  assert.equal(seen.url, `${V2("w1")}/session/s1/fork`);
+  assert.equal(seen.method, "POST");
+  assert.deepEqual(seen.body, { before: "msg_next" });
+  assert.equal(created.id, "s2");
+});
+
+test("owFork không có mốc (nhánh cả phiên) gửi before: null", async () => {
+  const seen = capture(200, { data: { id: "s3" } });
+  const created = await api.owFork("w1", "s1", "");
+  assert.equal(seen.url, `${V2("w1")}/session/s1/fork`);
+  assert.deepEqual(seen.body, { before: null });
+  assert.equal(created.id, "s3");
+});

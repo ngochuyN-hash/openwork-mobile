@@ -6,6 +6,7 @@ import {
   applyRevertCursor,
   hiddenCountByRevert,
   resolveForkBoundaryId,
+  resolveBranchBoundaryId,
   messageErrorOf,
   messageTextOf,
   isRealMessageId,
@@ -68,6 +69,29 @@ test("fork bỏ qua id tự sinh phía client khi dò mốc", () => {
 
 test("fork message không còn trong transcript -> null thay vì ném", () => {
   assert.equal(resolveForkBoundaryId([user("msg_1", "a")], "msg_zz"), null);
+});
+
+// ---- Branch cả phiên (nút Branch ở đầu màn): nhánh phần ĐANG THẤY ----
+
+test("branch cả phiên không có revert -> null (fork toàn bộ lịch sử)", () => {
+  const list = [user("msg_1", "a"), bot("msg_2", "b")];
+  assert.equal(resolveBranchBoundaryId(list), null);
+});
+
+test("branch cả phiên khi có revert -> mốc là tin ĐẦU TIÊN bị che", () => {
+  const list = [user("msg_1", "a"), bot("msg_2", "b"), user("msg_3", "c"), bot("msg_4", "d")];
+  assert.equal(resolveBranchBoundaryId(list, "msg_3"), "msg_3");
+  // tin cuối đang thấy là tin tạm phía client -> vẫn nhảy tới tin thật kế tiếp
+  const withLocal = [user("msg_1", "a"), { info: { id: "local-1", role: "user" }, parts: [] }, user("msg_3", "c")];
+  assert.equal(resolveBranchBoundaryId(withLocal, "msg_3"), "msg_3");
+});
+
+test("branch cả phiên với danh sách rỗng / revert trỏ tin không còn -> null", () => {
+  assert.equal(resolveBranchBoundaryId([]), null);
+  assert.equal(resolveBranchBoundaryId(null), null);
+  // revert trỏ vào tin đã mất: applyRevertCursor giữ nguyên, tin cuối là thật
+  // và không có gì sau nó -> fork toàn bộ, không ném.
+  assert.equal(resolveBranchBoundaryId([user("msg_1", "a")], "msg_zz"), null);
 });
 
 // ---- Text của message ----

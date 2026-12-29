@@ -37,7 +37,12 @@ import {
 const OW_TIMEOUT_MS = 30_000;
 
 /** Ghép thiết bị bằng mã 30 phút → nhận khóa vĩnh viễn owd_... */
-export async function apiPair(code, label) {
+export async function apiPair(code, label, options = {}) {
+  // Phòng ÉP (options.tenant): ghép máy THỨ HAI bằng mã gõ tay — điện thoại đã
+  // paired máy khác thì getTenant() là phòng máy CŨ, worker lại từ chối mọi
+  // /api/pair không mang phòng. Override áp cho CẢ header request LẪN chìa ghi
+  // vào chùm (owm_keys). Rỗng/rác = y hệt hành vi cũ (đọc getTenant()).
+  const tenantOverride = normalizeTenant(options?.tenant ?? "");
   // KHÔNG chặn mã sai hình dạng ở client. Bridge mới là nơi quyết định
   // (so thời gian trên mã ĐANG SỐNG, bridge/src/pairing.js:97) và bảng chữ cái
   // của nó là (`ABCDEFGHJKLMNPQRSTUVWXYZ23456789`, pairing.js:14) — đặt bản sao
@@ -46,7 +51,7 @@ export async function apiPair(code, label) {
   // tốn đúng MỘT vòng mạng và bridge trả sẵn câu tiếng Việt rõ ràng.
   const res = await fetch(BRIDGE_ROUTES.pair, {
     method: "POST",
-    headers: tenantHeaders({ "content-type": "application/json" }),
+    headers: tenantHeaders({ "content-type": "application/json" }, tenantOverride),
     body: JSON.stringify({ code: String(code ?? "").trim(), label: label?.trim() || undefined }),
   });
   const payload = await res.json().catch(() => null);
@@ -60,7 +65,13 @@ export async function apiPair(code, label) {
   }
   // Luôn ghi vào chùm — cả máy không phòng (tenant rỗng = máy chính) để tab
   // PCs không báo thiếu máy trong khi app đang nối.
-  addKey({ tenant: getTenant(), token: payload.token, name: getTenantName() });
+  if (tenantOverride) {
+    // Chìa mang ĐÚNG phòng máy mới (name = phòng, chưa có tên máy — máy sẽ tự
+    // báo tên qua /api/state sau khi nối).
+    addKey({ tenant: tenantOverride, token: payload.token, name: tenantOverride });
+  } else {
+    addKey({ tenant: getTenant(), token: payload.token, name: getTenantName() });
+  }
   return payload; // {token, device}
 }
 
@@ -86,8 +97,11 @@ function authHeaders(extra = {}) {
 }
 
 // Header chọn "phòng" (máy) — worker dùng để relay tới đúng bridge.
-function tenantHeaders(extra = {}) {
-  const tenant = getTenant();
+function tenantHeaders(extra = {}, tenantOverride = "") {
+  // tenantOverride (normalizeTenant đã chạy ở apiPair): phòng ÉP từ caller —
+  // ghép máy THỨ HAI bằng mã gõ tay không thể đọc getTenant() (đó là phòng
+  // máy ĐANG active, không phải máy đang ghép). Rỗng = hành vi cũ nguyên vẹn.
+  const tenant = tenantOverride || getTenant();
   const headers = { ...extra };
   if (tenant) headers[HEADER_TENANT] = tenant;
   return headers;
@@ -398,6 +412,14 @@ export async function owCommands(wsId) {
 /** Form (câu hỏi agent) đang chờ trả lời — danh sách chung, UI lọc theo phiên. */
 export async function owQuestions(wsId) {
   return toV1Forms(await ow(oc(wsId, "/form")));
+}
+
+/** Form đang chờ của RIÊNG một phiên — đáng tin hơn /form chung (endpoint
+ *  chung dùng location mặc định của server nên có thể trả rỗng trong khi
+ *  phiên vẫn đang chờ trả lời). */
+export async function owSessionForms(wsId, sid) {
+  if (!sid) return [];
+  return toV1Forms(await ow(oc(wsId, `/session/${encodeURIComponent(sid)}/form`)));
 }
 
 /**

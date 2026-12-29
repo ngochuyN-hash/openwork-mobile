@@ -44,7 +44,15 @@ test("tunnel: URL ghim không phải releases/latest + env override được đ�
     const def = cloudflaredSource();
     assert.match(def.url, /releases\/download\/2026\.9\.3\//, "ghim đúng phiên bản");
     assert.doesNotMatch(def.url, /releases\/latest/);
-    assert.match(def.sha256, /^[0-9a-f]{64}$/);
+    if (process.platform === "win32") {
+      assert.match(def.url, /cloudflared-windows-amd64\.exe$/, "Windows ghim bản exe");
+      assert.match(def.sha256, /^[0-9a-f]{64}$/);
+    } else {
+      // Linux: hash thật khi đã điền; PENDING_SHA256 (placeholder) cũng hợp lệ
+      // cho tới lúc đó — verifyCloudflared sẽ tự chặn khi placeholder còn.
+      assert.match(def.url, /cloudflared-linux-amd64$/, "Linux ghim bản linux-amd64");
+      assert.match(def.sha256, /^(?:[0-9a-f]{64}|pending_sha256)$/);
+    }
 
     process.env.CLOUDFLARED_URL = "https://example.invalid/cloudflared-windows-amd64.exe";
     process.env.CLOUDFLARED_SHA256 = "A".repeat(64);

@@ -17,7 +17,7 @@ import { bridgeDataDir, loadConfig, saveConfig } from "../src/config.js";
 import {
   AUTOSTART_TASK_NAME, WATCHDOG_TASK_NAME, bridgeEntryPath,
   buildTaskXml, writeTaskXml, buildTaskVbs, assessTaskXml,
-  LOGON_TRIGGER_XML, WATCHDOG_TRIGGER_XML,
+  LOGON_TRIGGER_XML, WATCHDOG_TRIGGER_XML, assertAutostartSupported,
 } from "../src/autostart.js";
 import { loadTunnelState } from "../src/tunnel.js";
 import { loadPairingState } from "../src/pairing-state.js";
@@ -253,8 +253,10 @@ if (cmd === "autostart") {
   // Tự chạy bridge khi đăng nhập Windows — qua Task Scheduler (schtasks),
   // không cần file .ps1/.cmd lẻ. Task chạy ẩn (bridge tự windowsHide),
   // log vẫn ra bridge.log như openpocket start.
-  if (process.platform !== "win32") {
-    console.log("autostart hiện chỉ hỗ trợ Windows (Task Scheduler).");
+  try {
+    assertAutostartSupported();
+  } catch (error) {
+    console.log(`autostart: ${error.message} (code ${error.code})`);
     process.exit(1);
   }
   const sub = (args[1] || "--status").toLowerCase();
@@ -356,8 +358,10 @@ if (cmd === "watchdog") {
   // admin với task autostart) — bridge bị kill ngoài CLI/crash ngầm là tự
   // hồi sinh trong 5 phút, không phải đợi reboot hay ai đó mở tay (bài học
   // đêm 13/09: bridge chết lúc 08:03, cả nhà tưởng "Cloudflare chặn").
-  if (process.platform !== "win32") {
-    console.log("watchdog hiện chỉ hỗ trợ Windows (Task Scheduler).");
+  try {
+    assertAutostartSupported();
+  } catch (error) {
+    console.log(`watchdog: ${error.message} (code ${error.code})`);
     process.exit(1);
   }
   const sub = (args[1] || "--status").toLowerCase();

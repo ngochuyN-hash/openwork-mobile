@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildTaskXml, writeTaskXml, buildTaskVbs, assessTaskXml,
-  LOGON_TRIGGER_XML, WATCHDOG_TRIGGER_XML,
+  LOGON_TRIGGER_XML, WATCHDOG_TRIGGER_XML, assertAutostartSupported,
 } from "../src/autostart.js";
 
 test("task XML ép đủ 3 cờ chống-pin + RunLevel cao + escape đường dẫn", () => {
@@ -96,4 +96,19 @@ test("assessTaskXml: healthy/needsRepair theo trigger + cờ pin", () => {
 
   // XML không hỏi được (thiếu quyền, task không tồn tại) — bảo thủ như C# cũ.
   assert.deepEqual(assessTaskXml(""), { exists: false, healthy: false, needsRepair: false });
+});
+
+// Linux: mọi lệnh autostart/watchdog phải chặn RÕ (code autostart_unsupported)
+// thay vì spawn schtasks — openpocket.js gọi assertAutostartSupported trước
+// mọi nhánh schtasks (src/autostart.js).
+test("assertAutostartSupported: win32 đi qua, lệch platform thì throw code rõ ràng", () => {
+  if (process.platform === "win32") {
+    assert.doesNotThrow(() => assertAutostartSupported());
+  } else {
+    assert.throws(
+      () => assertAutostartSupported(),
+      (error) => error.code === "autostart_unsupported"
+        && error.message === "Autostart is Windows-only; on Linux use a systemd user unit."
+    );
+  }
 });

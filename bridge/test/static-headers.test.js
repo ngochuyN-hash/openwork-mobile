@@ -22,7 +22,8 @@ const EXPECTED_DIRECTIVES = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
+  "img-src 'self' data: blob: https:",
+  "media-src 'self' data: blob: https:",
   "connect-src 'self'",
   "manifest-src 'self'",
   "object-src 'none'",
@@ -165,7 +166,7 @@ test("static: chính sách một nguồn — shared ghim canonical, 3 cửa khô
   // ba) — ghim nguyên văn, gồm cả Title-Case để diff với bản tay cũ là 0.
   const expectedFile =
     "/*\n" +
-    "  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'\n" +
+    "  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'\n" +
     "  X-Content-Type-Options: nosniff\n" +
     "  Referrer-Policy: no-referrer\n";
   assert.equal(renderHeadersFile(), expectedFile);

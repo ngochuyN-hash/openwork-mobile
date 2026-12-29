@@ -4,7 +4,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ow } from "../api.js";
 import { blobUrlFor } from "../lib/blob-preview.js";
-import { toolRowView, toolStatusVi, messageErrorOf } from "../lib/session-ops.js";
+import { toolRowView, toolStatusVi, messageErrorOf, toolQuestionView } from "../lib/session-ops.js";
+import { QuestionCard } from "./chat-sheets.jsx";
 import { createMarkdownStream } from "../lib/markdown.js";
 import { collectFileRefs, makeFileHref } from "../lib/chat-file-refs.js";
 import { FileIcon, ToolIcon, ThoughtIcon, ChevronDownIcon } from "./icons.jsx";
@@ -14,12 +15,59 @@ import { FileIcon, ToolIcon, ThoughtIcon, ChevronDownIcon } from "./icons.jsx";
 // Tiêu đề + tiền tố lấy từ toolRowView (lib/session-ops) — engine đặt title
 // là câu lệnh bash dài, đổ nguyên ra là hàng tràn màn hình.
 
-function ToolRow({ part }) {
+function ToolRow({ part, onZoom, question, onAnswerQuestion, onRejectQuestion, answerBusy }) {
   const v = toolRowView(part);
   // Trần hiển thị: transcript tool có khi cả trăm KB — cắt bớt cho điện thoại.
   const MAX = 20_000;
+  // Ảnh tool trả về (data URI tự chứa, không cần fetch/auth). Hàng có ảnh thì
+  // MỞ SẴN — fold mặc định đóng sẽ giấu ảnh đi, mà người dùng mở chat vì muốn
+  // thấy ảnh. Preact so props chứ không so DOM, nên lần render sau không giật
+  // mở lại nếu người dùng đã tự gấp hàng đó.
+  const images = Array.isArray(v.images) ? v.images : [];
+  const videos = Array.isArray(v.videos) ? v.videos : [];
+  // Tool `question` đang chờ: vẽ thẻ trả lời NGAY tại chỗ thay vì JSON thô.
+  // Có form (engine) thì thẻ đầy đủ nút Answer/Skip; chưa có form thì hiện
+  // câu hỏi + lựa chọn chỉ-đọc để người dùng biết agent đang hỏi gì.
+  let questionBlock = null;
+  if (question) {
+    if (question.form) {
+      questionBlock = (
+        <QuestionCard
+          request={question.form}
+          busy={Boolean(answerBusy)}
+          onAnswer={onAnswerQuestion}
+          onReject={() => onRejectQuestion(question.form)}
+        />
+      );
+    } else {
+      const view = toolQuestionView(part);
+      questionBlock = (
+        <div class="permission-card q-card">
+          <b>The agent needs your answer</b>
+          {view.items.map((item, i) => (
+            <div key={i} class="q-item">
+              <div class="q-text">{item.question}</div>
+              {item.options.length > 0 && (
+                <div class="q-options">
+                  {item.options.map((o) => (
+                    <div key={o.label} class="q-option">
+                      <span class="q-label">{o.label}</span>
+                      {o.description && <span class="q-desc">{o.description}</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+          <p class="sheet-body">Answer on the computer for now — the phone reply is still loading.</p>
+        </div>
+      );
+    }
+  }
   return (
-    <details class="fold-row tool-row">
+    <>
+    {questionBlock}
+    <details class="fold-row tool-row" open={images.length > 0 || videos.length > 0}>
       <summary>
         <ToolIcon size={14} />
         <span class="fold-title">{v.title || v.label}</span>
@@ -31,8 +79,41 @@ function ToolRow({ part }) {
       <div class="fold-body">
         {v.input && <pre>{safeJson(v.input).slice(0, MAX)}</pre>}
         {v.body && <pre>{v.body.slice(0, MAX)}{v.body.length > MAX ? "\n… (truncated)" : ""}</pre>}
+        {images.length > 0 && (
+          <div class="tool-images">
+            {images.map((img, i) => (
+              <img
+                key={i}
+                class="tool-img"
+                src={img.uri}
+                alt={`Image ${i + 1} from ${v.tool || "tool"} output`}
+                loading="lazy"
+                decoding="async"
+                onClick={() =>
+                  onZoom?.({ kind: "image", src: img.uri, alt: `Image ${i + 1} from ${v.tool || "tool"} output` })
+                }
+              />
+            ))}
+          </div>
+        )}
+        {videos.length > 0 && (
+          <div class="tool-images">
+            {videos.map((vid, i) => (
+              <video
+                key={i}
+                class="tool-video"
+                src={vid.uri}
+                controls
+                playsinline
+                preload="metadata"
+                aria-label={`Video ${i + 1} from ${v.tool || "tool"} output`}
+              />
+            ))}
+          </div>
+        )}
       </div>
     </details>
+    </>
   );
 }
 
@@ -150,7 +231,7 @@ function FileRefCard({ refPath, name, wsId }) {
   );
 }
 
-export function MessageBubble({ message, wsId, onMenu }) {
+export function MessageBubble({ message, wsId, onMenu, onZoom, questionFormFor, onAnswerQuestion, onRejectQuestion, answerBusy }) {
   // Shape engine: {info:{id,role,time,...}, parts:[...]} - fallback cho cả shape phẳng
   const role = message.info?.role ?? message.role;
   if (role !== "user" && role !== "assistant") return null;
@@ -184,10 +265,21 @@ export function MessageBubble({ message, wsId, onMenu }) {
           // Tin user giữ text thuần — không đi qua markdown, vừa đúng hành vi
           // cũ vừa khỏi chạy lexer/render rồi bỏ kết quả.
           if (role === "user") return <span key={i} class="msg-text">{part.text}</span>;
-          return <MarkdownText key={i} text={part.text} wsId={wsId} />;
+          return <MarkdownText key={i} text={part.text} wsId={wsId} onZoom={onZoom} />;
         }
         if (part.type === "tool") {
-          return <ToolRow key={i} part={part} />;
+          const q = typeof questionFormFor === "function" ? questionFormFor(part) : null;
+          return (
+            <ToolRow
+              key={i}
+              part={part}
+              onZoom={onZoom}
+              question={q}
+              onAnswerQuestion={onAnswerQuestion}
+              onRejectQuestion={onRejectQuestion}
+              answerBusy={answerBusy}
+            />
+          );
         }
         if (part.type === "reasoning" && part.text) {
           return <ThoughtRow key={i} part={part} />;
@@ -207,7 +299,7 @@ export function MessageBubble({ message, wsId, onMenu }) {
  *
  *  Bộ render tăng dần giữ nguyên HTML của block đã chạy xong, vì chat flush
  *  theo frame — parse lại cả message mỗi frame là O(n²). */
-function MarkdownText({ text, wsId }) {
+function MarkdownText({ text, wsId, onZoom }) {
   const fileHref = useMemo(() => makeFileHref(wsId), [wsId]);
   const stream = useMemo(() => createMarkdownStream({ fileHref }), [fileHref]);
   const html = useMemo(() => stream.render(text), [stream, text]);
@@ -266,6 +358,27 @@ function MarkdownText({ text, wsId }) {
     }
   }, [html, wsId]);
 
+  // Tap an image to blow it up full screen. Markdown images sit inside an <a>
+  // (that link opens the file in Files), so intercept the click before it
+  // navigates. An image that failed to load has no src — leave those alone and
+  // let the link do its thing.
+  const onMediaClick = (e) => {
+    const t = e.target;
+    if (!t || t.tagName !== "IMG" || !onZoom) return;
+    const src = t.currentSrc || t.getAttribute("src") || "";
+    if (!src) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onZoom({ kind: "image", src, alt: t.getAttribute("alt") || "" });
+  };
+
   if (!text) return null;
-  return <div class="msg-md" ref={rootRef} dangerouslySetInnerHTML={{ __html: html }} />;
+  return (
+    <div
+      class="msg-md"
+      ref={rootRef}
+      onClick={onMediaClick}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
 }

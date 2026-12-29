@@ -48,6 +48,24 @@ export function isProcessAlive(pid) {
   }
 }
 
+// ss -ltnp (Linux): "LISTEN 0 128 127.0.0.1:64749 0.0.0.0:* users:((\"opencode.exe\",pid=11068,fd=17))"
+// Cột 4 là local addr (*:PORT / IP:PORT / [::]:PORT) — chỉ nhận dòng users:(...)
+// có pid=<đúng pid> (khớp trọn số: pid=1106 không được nuốt pid=11068).
+export function parseListeningSsPorts(ssOutput, pid) {
+  const ports = new Set();
+  const ownerRe = new RegExp(`pid=${pid}(?!\\d)`);
+  for (const line of String(ssOutput).split(/\r?\n/)) {
+    if (!/\bLISTEN\b/.test(line)) continue;
+    const cols = line.trim().split(/\s+/);
+    const local = cols[3] ?? "";
+    const port = Number(local.split(":").pop());
+    if (!Number.isInteger(port) || port <= 0) continue;
+    if (!ownerRe.test(line)) continue;
+    ports.add(port);
+  }
+  return [...ports];
+}
+
 // "  TCP    127.0.0.1:62222    0.0.0.0:0    LISTENING    14316" -> [62222, ...]
 export function parseListeningPorts(netstatOutput, pid) {
   const ports = new Set();
@@ -69,16 +87,20 @@ export function parseListeningPorts(netstatOutput, pid) {
  * the loop free while netstat runs; the timeout caps a hung netstat.
  */
 export function listeningPortsForPid(pid) {
+  const isWindows = process.platform === "win32";
+  const command = isWindows ? "netstat" : "ss";
+  const args = isWindows ? ["-ano"] : ["-ltnp"];
+  const parse = isWindows ? parseListeningPorts : parseListeningSsPorts;
   return new Promise((resolve) => {
     execFile(
-      "netstat",
-      ["-ano"],
+      command,
+      args,
       { encoding: "utf8", timeout: 2500, windowsHide: true, maxBuffer: 16 * 1024 * 1024 },
       (error, stdout) => {
-        // Partial output still beats nothing: parse whatever netstat managed
-        // to print before dying (parseListeningPorts filters by pid anyway).
+        // Partial output still beats nothing: parse whatever the tool managed
+        // to print before dying (parse* filters by pid anyway).
         if (!stdout && error) return resolve([]);
-        resolve(parseListeningPorts(String(stdout ?? ""), pid));
+        resolve(parse(String(stdout ?? ""), pid));
       }
     );
   });

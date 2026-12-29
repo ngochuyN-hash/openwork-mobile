@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isOpenWorkExeName, normalizeExePathInput } from "../src/openwork-launch.js";
+import { isOpenWorkExeName, normalizeExePathInput, candidateExeEntries } from "../src/openwork-launch.js";
 
 // Chốt chặn RCE của route POST /api/openwork/path: path gõ từ điện thoại
 // được lưu vào config.openworkExe, và config đó bị spawn() thật ở
@@ -64,4 +64,36 @@ test("isOpenWorkExeName: chặn UNC/WebDAV và path tương đối, chỉ nhận
   assert.equal(isOpenWorkExeName("C:OpenWork.exe"), false, "thiếu dấu sổ sau ký tự ổ");
   assert.equal(isOpenWorkExeName("C:\\Apps\\OpenWork.exe"), true, "ổ local vẫn đi qua");
   assert.equal(isOpenWorkExeName("D:/Apps/openwork.exe"), true, "gạch xuôi trên ổ local vẫn đi qua");
+});
+
+// Linux (Debian): binary desktop tên "openwork" (/usr/bin/openwork hoặc
+// /opt/OpenWork/OpenWork) — tuyệt đối tên đó mới được spawn (cùng cửa RCE).
+test("isOpenWorkExeName: theo platform — Linux nhận basename openwork, Windows vẫn chỉ .exe", () => {
+  if (process.platform === "win32") {
+    // Windows KHÔNG đổi: /usr/bin/openwork không phải đường dẫn ổ local.
+    assert.equal(isOpenWorkExeName("/usr/bin/openwork"), false);
+    assert.equal(isOpenWorkExeName("/opt/OpenWork/OpenWork"), false);
+  } else {
+    assert.equal(isOpenWorkExeName("/usr/bin/openwork"), true);
+    assert.equal(isOpenWorkExeName("/opt/OpenWork/OpenWork"), true);
+    assert.equal(isOpenWorkExeName("/opt/OpenWork/openwork"), true, "không phân biệt hoa thường");
+    assert.equal(isOpenWorkExeName("/opt/OpenWork/OPENWORK"), true);
+    assert.equal(isOpenWorkExeName("/usr/bin/opencode"), false);
+    assert.equal(isOpenWorkExeName("/usr/bin/openwork-old"), false);
+    assert.equal(isOpenWorkExeName("/usr/bin/openwork.bak"), false);
+  }
+});
+
+// Thứ tự candidate: env -> config -> wellknown; Linux thêm đúng 2 chỗ hay gặp.
+test("candidateExeEntries: Linux wellknown /opt + /usr/bin đứng sau env/config, Windows không đổi", () => {
+  const entries = candidateExeEntries("");
+  if (process.platform === "win32") {
+    assert.ok(!entries.some((e) => e.path === "/opt/OpenWork/OpenWork" || e.path === "/usr/bin/openwork"),
+      "Windows không được lọt candidate Linux");
+  } else {
+    assert.deepEqual(entries.filter((e) => e.source === "wellknown"), [
+      { path: "/opt/OpenWork/OpenWork", source: "wellknown" },
+      { path: "/usr/bin/openwork", source: "wellknown" },
+    ]);
+  }
 });

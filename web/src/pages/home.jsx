@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { ow, owDeleteSession, owSessionList, owStatus } from "../api.js";
+import { ow, owCreateSession, owDeleteSession, owSessionList, owStatus } from "../api.js";
 import { timeAgo, wsColor } from "../lib/format.js";
 import { errorSentence } from "../lib/net.js";
 import { createLoadGuard } from "../lib/load-guard.js";
 import { navigate } from "../app.jsx";
 import { Banner, Empty, SkeletonList, SwipeRow } from "../components/ui.jsx";
-import { SearchIcon } from "../components/icons.jsx";
+import { PlusIcon, SearchIcon } from "../components/icons.jsx";
 import { sessionTitleOf } from "../lib/session-rename.js";
 import {
   // Xoá kiểu lạc quan (vòng đời + phần thuần) + nhận diện "đang chạy" —
@@ -20,10 +20,12 @@ import {
  *  (pattern Happy/Omnara: mở app là thấy session, không phải list workspace). */
 export function HomePage() {
   const [items, setItems] = useState(null); // [{ws, session}]
+  const [workspaces, setWorkspaces] = useState([]);
   const [statuses, setStatuses] = useState({}); // key `${wsId}:${sid}` -> type
   const [error, setError] = useState("");
   const [openId, setOpenId] = useState(null); // key `${wsId}:${sid}` — 1 dòng vuốt mở / lúc
   const timerRef = useRef(null);
+  const creatingRef = useRef(false); // chặn bấm nút (+) hai lần
   // Chống race (lib/load-guard — một primitive chung với files/search/sessions):
   // poll 15s vừa bắt đầu thì người dùng bấm "Thử lại", hoặc vuốt xoá xong lại
   // load — lượt cũ về sau không được ghi đè lượt mới, và request thừa bị hủy
@@ -44,6 +46,7 @@ export function HomePage() {
       const payload = await ow("/workspaces", { signal: token.signal });
       if (stale()) return;
       const wss = payload?.workspaces ?? [];
+      setWorkspaces(wss);
       const slice = wss.slice(0, 8);
       const [sessRes, statRes] = await Promise.allSettled([
         Promise.all(
@@ -89,6 +92,29 @@ export function HomePage() {
       clearInterval(timerRef.current);
     };
   }, [load]);
+
+  /**
+   * "+" ở màn chính: đúng một workspace thì tạo phiên ngay trong đó; nhiều hơn
+   * một thì mở danh sách workspace để chọn (không đoán workspace nào).
+   */
+  async function newSession() {
+    if (creatingRef.current) return;
+    if (workspaces.length !== 1) {
+      navigate("#/workspaces");
+      return;
+    }
+    creatingRef.current = true;
+    const wsId = workspaces[0].id;
+    try {
+      const created = await owCreateSession(wsId, {});
+      if (created?.id) navigate(`#/ws/${encodeURIComponent(wsId)}/chat/${encodeURIComponent(created.id)}`);
+      else load();
+    } catch (e) {
+      setError(errorSentence(e));
+    } finally {
+      creatingRef.current = false;
+    }
+  }
 
   const busyCount =
     items?.filter((it) => isSessionBusy(statuses[`${it.ws.id}:${it.session.id}`])).length ?? 0;
@@ -184,6 +210,9 @@ export function HomePage() {
         );
       })}
 
+      <button class="fab" aria-label="New session" onClick={newSession}>
+        <PlusIcon size={24} />
+      </button>
     </>
   );
 }

@@ -106,3 +106,12 @@ export function assessTaskXml(xml, triggerTag = "LogonTrigger") {
     || xml.includes("<StopIfGoingOnBatteries>true</StopIfGoingOnBatteries>");
   return { exists: true, healthy, needsRepair };
 }
+
+// Linux: Task Scheduler không có — mọi lệnh autostart/watchdog phải chặn rõ
+// ràng thay vì spawn schtasks. openpocket.js gọi trước mọi nhánh schtasks.
+export function assertAutostartSupported() {
+  if (process.platform === "win32") return;
+  const error = new Error("Autostart is Windows-only; on Linux use a systemd user unit.");
+  error.code = "autostart_unsupported";
+  throw error;
+}

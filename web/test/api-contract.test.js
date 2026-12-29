@@ -137,6 +137,60 @@ test("apiPair success returns the payload and writes the keyring entry", async (
   assert.equal(JSON.parse(localStorage.getItem("owm_keys"))[0].token, "owd_tok");
 });
 
+// ---- apiPair({ tenant }) — phòng ÉP khi ghép máy THỨ HAI bằng mã gõ tay ----
+// Điện thoại đã paired máy khác thì getTenant() là phòng máy CŨ; worker lại
+// từ chối mọi /api/pair không mang phòng — ô Room của màn pairing phải đi
+// qua override, áp cho CẢ header LẪN chìa ghi vào chùm.
+
+test("apiPair with a tenant override sends the override x-owm-tenant header and stores the key under it", async () => {
+  api.setToken("tok-old");
+  api.setTenant("old-room", "Old PC"); // máy đang active — KHÔNG được lọt vào request ghép
+
+  const seen = {};
+  globalThis.fetch = async (url, options) => {
+    seen.url = url;
+    seen.headers = options.headers;
+    return respond(200, { token: "owd_new", device: { id: "d2" } });
+  };
+  const payload = await api.apiPair("ABCD1234", "", { tenant: " New-Room " });
+  assert.deepEqual(payload, { token: "owd_new", device: { id: "d2" } });
+  assert.equal(seen.url, "/api/pair");
+  assert.equal(seen.headers["x-owm-tenant"], "new-room"); // normalizeTenant đã chạy
+  assert.equal("authorization" in seen.headers, false); // pair không dùng token máy cũ
+
+  // Hai chìa: migrateKeys đã thăng máy đang active (old-room) vào chùm ở lần
+  // đọc đầu, rồi addKey thêm máy mới dưới phòng override.
+  const keys = JSON.parse(localStorage.getItem("owm_keys"));
+  assert.equal(keys.length, 2);
+  const added = keys.find((k) => k.tenant === "new-room");
+  assert.equal(added.token, "owd_new");
+  assert.equal(added.name, "new-room");
+  assert.equal(keys.some((k) => k.tenant === "old-room" && k.token === "tok-old"), true);
+  // apiPair KHÔNG tự đổi máy active — pairing.jsx tự setToken/setTenant khi
+  // ghép thành công; trước đó app vẫn nối máy cũ.
+  assert.equal(api.getToken(), "tok-old");
+  assert.equal(api.getTenant(), "old-room");
+});
+
+test("apiPair without an override keeps the old behavior (active tenant in header and keyring)", async () => {
+  api.setToken("tok-old");
+  api.setTenant("old-room", "Old PC");
+
+  const seen = {};
+  globalThis.fetch = async (url, options) => {
+    seen.url = url;
+    seen.headers = options.headers;
+    return respond(200, { token: "owd_tok2", device: { id: "d3" } });
+  };
+  await api.apiPair("ABCD1234", "");
+  assert.equal(seen.headers["x-owm-tenant"], "old-room");
+
+  const keys = JSON.parse(localStorage.getItem("owm_keys"));
+  assert.equal(keys[0].tenant, "old-room");
+  assert.equal(keys[0].token, "owd_tok2");
+  assert.equal(keys[0].name, "Old PC");
+});
+
 // ---- blobUrlFor(): token KHONG bao gio len URL ----
 //
 // Cu dua biet: bo `sseUrl()` (dan `?_t=<token>`) khoi api.js. Token tren URL

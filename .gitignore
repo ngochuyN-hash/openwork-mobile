@@ -100,3 +100,16 @@ desktop/src/IdentityKeys.cs
 desktop/src/HostContract.cs
 desktop/src/ErrorCode.cs
 desktop/src/RoutePaths.cs
+
+# phone-pairing artifacts written by scripts/mobile-url-refresh.py every 2 min.
+# They embed the rotating quick-tunnel URL and a live single-use pairing code,
+# so they are machine-local output, never repo content.
+/mobile-url.txt
+/mobile-link.html
+/mobile-qr.png
+/mobile-qr-live.html
+/mobile-qr-live.png
+
+# session-handoff note for the laptop bridge work: names the owner's home path,
+# the deployment's real worker URL and the private room name. Local-only.
+/laptop/HANDOFF.md

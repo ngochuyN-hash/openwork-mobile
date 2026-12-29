@@ -22,6 +22,20 @@ export function unwrap(payload) {
   return payload;
 }
 
+/**
+ * Mã bản build web đang chạy, rút từ tên bundle (`index-XXXX.js`) mà Vite
+ * sinh mỗi lần build. Không cần file sinh thêm, không đụng mạng. Hiện ở
+ * cuối Settings để đối chiếu khi debug ("máy bạn đang chạy bản nào").
+ */
+export function webBuildId(moduleUrl) {
+  try {
+    const m = /index-([A-Za-z0-9]+)\.js/.exec(String(moduleUrl ?? ""));
+    return m ? m[1] : "";
+  } catch {
+    return "";
+  }
+}
+
 export function timeAgo(ts) {
   if (!ts) return "";
   const delta = Date.now() - ts;
